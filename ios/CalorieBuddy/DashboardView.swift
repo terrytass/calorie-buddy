@@ -10,7 +10,7 @@ struct DashboardView: View {
     @State private var editing: Meal?
     @State private var photoItem: PhotosPickerItem?
     @State private var showCamera = false
-    @State private var confirmSignOut = false
+    @State private var showLibrary = false
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -32,19 +32,6 @@ struct DashboardView: View {
                         weightSection(d)
                         historySection(d)
                         GoalsForm(settings: d.settings)
-                        VStack(spacing: 10) {
-                            Button {
-                                if let k = API.key {
-                                    UIPasteboard.general.string = "https://terrytass.github.io/calorie-buddy/#k=\(k)"
-                                    model.lastMessage = "Your private link is copied. Keep it somewhere safe, e.g. in Notes. It also opens your log on a computer."
-                                    model.lastWasError = false
-                                }
-                            } label: { Label("Copy my private link", systemImage: "link") }
-                            Button("Switch to a different log") { confirmSignOut = true }
-                        }
-                        .font(.footnote)
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 8)
                     }
                     .padding()
                 } else if let e = model.loadError {
@@ -61,10 +48,17 @@ struct DashboardView: View {
             .toolbar {
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
-                    Button("Done") { focused = false }
+                    Button("Done") {
+                        focused = false
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    }
                 }
             }
             .task { if model.data == nil { await model.reload() } }
+            .onChange(of: model.openCamera) { _, open in
+                if open { model.openCamera = false; showCamera = UIImagePickerController.isSourceTypeAvailable(.camera); if !showCamera { showLibrary = true } }
+            }
+            .onAppear { if model.openCamera { model.openCamera = false; showCamera = true } }
             .sheet(item: $editing) { meal in
                 MealEditor(meal: meal).environmentObject(model)
             }
@@ -82,11 +76,6 @@ struct DashboardView: View {
                     }
                     photoItem = nil
                 }
-            }
-            .confirmationDialog("Switch to a different log?", isPresented: $confirmSignOut, titleVisibility: .visible) {
-                Button("Switch", role: .destructive) { model.signOut() }
-            } message: {
-                Text("Copy your private link first. You'll need it to come back to this log. Nothing is deleted.")
             }
         }
     }
@@ -142,49 +131,70 @@ struct DashboardView: View {
     // MARK: Food
 
     private func foodSection(_ d: DayData) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Food").font(.title3.bold())
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Food").font(.title2.bold())
             VStack(spacing: 0) {
                 if d.meals.isEmpty {
-                    Text("Nothing logged yet.").foregroundStyle(.secondary).frame(maxWidth: .infinity).padding()
+                    Text("Nothing logged yet.").foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.vertical, 22)
                 }
                 ForEach(d.meals) { m in
-                    Button { editing = m } label: {
-                        HStack(alignment: .firstTextBaseline) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(m.description).foregroundStyle(.primary)
-                                Text([m.meal_type.capitalized, m.t].compactMap { $0 }.joined(separator: " · "))
-                                    .font(.caption).foregroundStyle(.secondary)
+                    HStack(alignment: .center, spacing: 12) {
+                        Button { editing = m } label: {
+                            HStack(alignment: .center, spacing: 12) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(m.description)
+                                        .font(.body)
+                                        .foregroundStyle(.primary)
+                                        .multilineTextAlignment(.leading)
+                                    Text(([m.meal_type, m.t, m.source == "photo" ? "photo" : nil].compactMap { $0 } + ["tap to edit or correct"]).joined(separator: " · "))
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                        .multilineTextAlignment(.leading)
+                                }
+                                Spacer(minLength: 8)
+                                Text(m.calories.grouped).font(.title2.bold()).foregroundStyle(.primary)
                             }
-                            Spacer()
-                            Text("\(m.calories.grouped)").bold().foregroundStyle(.primary)
-                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                            .contentShape(Rectangle())
                         }
-                        .padding(.vertical, 10).padding(.horizontal, 12)
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+                        Button {
+                            Task { await model.run("Removing…") { try await model.act(["action": "delete_meal", "id": m.id]) } }
+                        } label: {
+                            Image(systemName: "xmark").font(.body.weight(.medium)).foregroundStyle(.secondary).frame(width: 32, height: 32)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Remove \(m.description)")
                     }
-                    if m.id != d.meals.last?.id { Divider().padding(.leading, 12) }
+                    .padding(.vertical, 14).padding(.horizontal, 16)
+                    if m.id != d.meals.last?.id { Divider().padding(.horizontal, 16) }
                 }
             }
             .background(card)
-            Text("Tap a food to edit it or tell Claude the calories are wrong.").font(.caption).foregroundStyle(.secondary)
 
-            HStack {
-                TextField("e.g. toasted cheese and tomato", text: $foodText)
+            HStack(spacing: 10) {
+                TextField("e.g. turkey sandwich and a Coke", text: $foodText)
                     .focused($focused)
                     .submitLabel(.done)
                     .onSubmit(addFood)
-                    .padding(10)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(Color(.secondarySystemBackground)))
-                Button("Add", action: addFood).buttonStyle(.borderedProminent).disabled(foodText.isEmpty)
+                    .padding(.horizontal, 14)
+                    .frame(height: 50)
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(.separator), lineWidth: 1))
+                Button(action: addFood) {
+                    Text("Add").font(.headline).foregroundStyle(.white).frame(width: 76, height: 50)
+                        .background(RoundedRectangle(cornerRadius: 12).fill(Color("Tomato")))
+                }
+                .disabled(foodText.trimmingCharacters(in: .whitespaces).isEmpty)
+                Menu {
+                    Button { showCamera = true } label: { Label("Take photo", systemImage: "camera") }
+                        .disabled(!UIImagePickerController.isSourceTypeAvailable(.camera))
+                    Button { showLibrary = true } label: { Label("Choose from Photos", systemImage: "photo") }
+                } label: {
+                    Text("Photo").font(.headline).foregroundStyle(.black).frame(width: 92, height: 50)
+                        .background(RoundedRectangle(cornerRadius: 12).fill(Color(red: 0.87, green: 0.72, blue: 0.29)))
+                }
             }
-            HStack {
-                Button { showCamera = true } label: { Label("Take photo", systemImage: "camera") }
-                    .disabled(!UIImagePickerController.isSourceTypeAvailable(.camera))
-                PhotosPicker(selection: $photoItem, matching: .images) { Label("Choose photo", systemImage: "photo") }
-            }
-            .buttonStyle(.bordered)
         }
+        .photosPicker(isPresented: $showLibrary, selection: $photoItem, matching: .images)
     }
 
     private func addFood() {
@@ -200,7 +210,7 @@ struct DashboardView: View {
     private func weightSection(_ d: DayData) -> some View {
         let u = d.settings.u
         return VStack(alignment: .leading, spacing: 10) {
-            Text("Weight").font(.title3.bold())
+            Text("Weight").font(.title2.bold())
             if d.weights.isEmpty {
                 Text("Log your weight to see the trend.").foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 80).background(card)
             } else {
@@ -267,7 +277,7 @@ struct DashboardView: View {
         let byDay = Dictionary(uniqueKeysWithValues: d.days.map { ($0.d, $0.c) })
         let days = (0..<14).map { Day.add(start, $0) }
         return VStack(alignment: .leading, spacing: 10) {
-            Text("Last 14 days").font(.title3.bold())
+            Text("Last 14 days").font(.title2.bold())
             Chart {
                 ForEach(days, id: \.self) { day in
                     let c = byDay[day] ?? 0

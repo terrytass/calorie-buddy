@@ -28,7 +28,13 @@ struct RootView: View {
             else { StartingView() }
         }
         .onChange(of: phase) { _, p in
-            if p == .active, model.hasKey { Task { await model.reload() } }
+            if p == .active, model.hasKey {
+                if UserDefaults.standard.bool(forKey: "cb_open_camera") {
+                    UserDefaults.standard.set(false, forKey: "cb_open_camera")
+                    model.openCamera = true
+                }
+                Task { await model.reload() }
+            }
         }
     }
 }
@@ -38,6 +44,7 @@ struct RootView: View {
 final class Model: ObservableObject {
     @Published var hasKey = API.key != nil
     @Published var linkEntry = false      // they chose to open an existing log with a link
+    @Published var openCamera = false     // Siri asked to take a meal photo
     @Published var data: DayData?
     @Published var viewDate: String?
     @Published var loading = false

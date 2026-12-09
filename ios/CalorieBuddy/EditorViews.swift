@@ -114,7 +114,7 @@ struct GoalsForm: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Goals").font(.title3.bold())
+            Text("Goals").font(.title2.bold())
             VStack(spacing: 12) {
                 Picker("Weight unit", selection: $unit) {
                     Text("Kilograms (kg)").tag("kg")
