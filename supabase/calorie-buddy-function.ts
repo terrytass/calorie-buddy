@@ -96,9 +96,9 @@ const VOICE_SCHEMA = {
   properties: {
     intent: {
       type: "string",
-      enum: ["log_meal", "log_weight", "summary", "undo_last", "set_goal", "unclear"],
+      enum: ["log_meal", "log_weight", "summary", "undo_last", "set_goal", "correct_meal", "unclear"],
       description:
-        "log_meal: they ate or drank something. log_weight: they report today's body weight. summary: they ask how they are doing / calories left. undo_last: remove/delete/undo the last food entry. set_goal: they set daily calorie goal, goal weight or starting weight. unclear: anything else.",
+        "log_meal: they ate or drank something. log_weight: they report today's body weight. summary: they ask how they are doing / calories left. undo_last: remove/delete/undo the last food entry. set_goal: they set daily calorie goal, goal weight or starting weight. correct_meal: they dispute or correct the calories/contents of a food already logged today (e.g. 'that sandwich wasn't 810, the bread was 70 a slice'). unclear: anything else.",
     },
     meal: { anyOf: [MEAL_SCHEMA, { type: "null" }] },
     weight_lb: { anyOf: [{ type: "number" }, { type: "null" }], description: "Body weight in pounds (convert kg or stone if needed)" },
@@ -117,10 +117,39 @@ const VOICE_SCHEMA = {
         { type: "null" },
       ],
     },
+    correction: {
+      anyOf: [
+        {
+          type: "object",
+          properties: {
+            meal_id: { type: "integer", description: "id of the logged meal they are correcting (from the list given)" },
+            meal: MEAL_SCHEMA,
+            explanation: { type: "string", description: "One short spoken sentence on how the new total was worked out" },
+          },
+          required: ["meal_id", "meal", "explanation"],
+          additionalProperties: false,
+        },
+        { type: "null" },
+      ],
+    },
   },
-  required: ["intent", "meal", "weight_lb", "goal"],
+  required: ["intent", "meal", "weight_lb", "goal", "correction"],
   additionalProperties: false,
 };
+
+const CORRECTION_SCHEMA = {
+  type: "object",
+  properties: { meal: MEAL_SCHEMA, explanation: { type: "string" } },
+  required: ["meal", "explanation"],
+  additionalProperties: false,
+};
+
+const CORRECTION_RULES = `When the person corrects a logged food, THEIR numbers win: use every calorie figure, count or portion they state exactly (e.g. "bread was 70 a slice" with 2 slices = 140), keep your estimates only for parts they didn't mention, and re-total. If they only say it seems too high or too low without numbers, re-check your estimate honestly and adjust only if it was wrong. Keep the meal_type unless they change it. Explanation: one short friendly sentence with the new breakdown, e.g. "2 slices of bread at 70 plus 2 sausages at 90 is 320 calories."`;
+
+async function updateMeal(id: number, m: any) {
+  await sql`update calorie.meals set description = ${m.description}, calories = ${m.calories}, meal_type = ${m.meal_type},
+    protein_g = ${m.protein_g}, carbs_g = ${m.carbs_g}, fat_g = ${m.fat_g}, items = ${sql.json(m.items)} where id = ${id}`;
+}
 
 const ESTIMATE_RULES = `You estimate calories for a person in the United States who is tracking food to lose weight.
 Use typical American portion sizes unless a size is given (e.g. "a bowl of soup" = about 1.5 cups; "a sandwich" = standard deli sandwich; restaurant/chain items use the chain's published numbers when you know them).
@@ -155,11 +184,20 @@ async function saveMeal(meal: any, date: string, source: string, spoken: string 
 
 async function handleVoice(s: Settings, said: string) {
   const { date, time } = localNow(s.timezone);
+  const todays = await sql`select id::int, description, calories, meal_type, items from calorie.meals where local_date = ${date} order by logged_at`;
   const out = await callClaude(
-    `${ESTIMATE_RULES}\nYou are the brain of a voice calorie tracker called Calorie Buddy. Classify what the person said and fill the fields. Local time is ${time}.`,
+    `${ESTIMATE_RULES}\n${CORRECTION_RULES}\nYou are the brain of a voice calorie tracker called Calorie Buddy. Classify what the person said and fill the fields. Local time is ${time}.\nFood already logged today (JSON): ${JSON.stringify(todays)}`,
     `They said: "${said}"`,
     VOICE_SCHEMA,
   );
+
+  if (out.intent === "correct_meal" && out.correction) {
+    const c = out.correction;
+    const target = todays.find((m: any) => m.id === c.meal_id) ?? todays[todays.length - 1];
+    if (!target) return "There's nothing logged today to correct yet.";
+    await updateMeal(target.id, c.meal);
+    return `Updated ${c.meal.description.toLowerCase()} from ${fmt(target.calories)} to ${fmt(c.meal.calories)} calories. ${c.explanation} ${await dayLine(s, date)}`;
+  }
 
   if (out.intent === "log_meal" && out.meal) {
     await saveMeal(out.meal, date, "voice", said);
@@ -287,6 +325,19 @@ async function appAction(s: Settings, b: any) {
         where id = ${n(b.id)}`;
       return { message: "Saved." };
     }
+    case "correct_meal": {
+      const feedback = String(b.text ?? "").trim().slice(0, 1000);
+      const [m] = await sql`select id::int, description, calories, meal_type, items, spoken_text from calorie.meals where id = ${n(b.id)}`;
+      if (!m) return { message: "Couldn't find that entry." };
+      if (!feedback) return { message: "Say or type what's wrong first." };
+      const out = await callClaude(
+        `${ESTIMATE_RULES}\n${CORRECTION_RULES}`,
+        `Logged entry (JSON): ${JSON.stringify(m)}\nTheir correction: "${feedback}"`,
+        CORRECTION_SCHEMA,
+      );
+      await updateMeal(m.id, out.meal);
+      return { message: `${fmt(m.calories)} → ${fmt(out.meal.calories)} calories. ${out.explanation}` };
+    }
     case "delete_meal":
       await sql`delete from calorie.meals where id = ${n(b.id)}`;
       return { message: "Removed." };
@@ -341,9 +392,17 @@ Deno.serve(async (req) => {
     }
     let said = url.searchParams.get("text") ?? "";
     if (req.method === "POST" && !said) {
-      if (ctype.includes("application/json")) said = (await req.json()).text ?? "";
-      else said = await req.text();
+      const raw = (await req.text()).trim();
+      said = raw;
+      if (raw.startsWith("{")) {
+        try {
+          const o = JSON.parse(raw);
+          const vals = Object.values(o ?? {}).filter((v) => typeof v === "string") as string[];
+          said = typeof o.text === "string" ? o.text : vals.join(" ");
+        } catch { /* keep raw text */ }
+      }
     }
+    console.log("voice input:", JSON.stringify({ ctype, said }));
     said = said.trim();
     if (!said) {
       const { date } = localNow(s.timezone);
