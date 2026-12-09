@@ -12,7 +12,8 @@ function ai() {
   if (!k) throw new Error("missing api_key");
   return (_client ??= new Anthropic({ apiKey: k }));
 }
-const MODEL = "claude-opus-5-5";
+// Haiku 5.5: about 1/40th the cost of Opus 5.5, plenty for calorie estimates. Switch back to "claude-opus-5-5" for top accuracy.
+const MODEL = "claude-haiku-5-5";
 
 type Settings = {
   id: number;
@@ -171,14 +172,7 @@ async function callClaude(system: string, content: Anthropic.MessageParam["conte
     system,
     messages: [{ role: "user", content }],
   };
-  let res: any;
-  try {
-    res = await ai().beta.messages.create({ ...base, betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" } as any);
-  } catch (e) {
-    if (!(e instanceof Anthropic.BadRequestError)) throw e;
-    console.error("retrying without fallbacks:", e.message);
-    res = await ai().messages.create(base as any);
-  }
+  const res: any = await ai().messages.create(base as any);
   if (res.stop_reason === "refusal") throw new Error("refused");
   const t = res.content.find((b: any) => b.type === "text") as any;
   return JSON.parse(t.text);
