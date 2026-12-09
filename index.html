@@ -53,6 +53,13 @@ form.line input{width:auto}
 .set{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
 .set label{font-size:13px;color:var(--mute);display:grid;gap:4px}
 details{margin-top:10px}summary{color:var(--mute);font-size:14px;cursor:pointer;padding:8px 0}
+.mic{display:flex;flex-direction:column;align-items:center;gap:6px;margin:18px 0 4px}
+.mic button{width:84px;height:84px;border-radius:50%;border:0;background:var(--tom);color:#fff;box-shadow:0 6px 18px rgba(232,68,46,.35);cursor:pointer;display:flex;align-items:center;justify-content:center}
+.mic button.on{animation:pulse 1.2s infinite;background:#c62f1b}
+.mic button svg{width:38px;height:38px}
+.mic span{font-size:14px;color:var(--mute);text-align:center;max-width:320px}
+@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(232,68,46,.55)}100%{box-shadow:0 0 0 22px rgba(232,68,46,0)}}
+@media (prefers-reduced-motion:reduce){.mic button.on{animation:none}}
 #setup{background:var(--card);border-radius:14px;padding:16px;margin-top:16px}
 #toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:12px;font-size:14px;opacity:0;transition:opacity .3s;pointer-events:none;max-width:90vw}
 #toast.on{opacity:1}
@@ -85,6 +92,11 @@ details{margin-top:10px}summary{color:var(--mute);font-size:14px;cursor:pointer;
       <div class="stat"><span id="k3">To goal</span><b id="wgo">–</b></div>
     </div>
     <div id="progwrap" hidden><div class="prog" id="progtxt"></div><div class="bar"><i id="progbar"></i></div></div>
+
+    <div class="mic">
+      <button id="micbtn" aria-label="Tap and say what you ate or your weight"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4M8 22h8"/></svg></button>
+      <span id="micmsg">Tap and say what you ate, or "my weight today is 268"</span>
+    </div>
 
     <h2>Food</h2>
     <div class="card" id="meals"></div>
@@ -287,6 +299,30 @@ $("sf").addEventListener("submit", async e => {
   const r = await act({ action: "settings", start_weight: $("s_start").value, goal_weight: $("s_goal").value, daily_calorie_goal: $("s_cal").value });
   $("smsg").textContent = r.message; load();
 });
+// Microphone: speech to text in the browser, then Claude interprets it on the server (same brain as Siri).
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null, heard = "", listening = false;
+async function sendSpoken(t) {
+  $("micmsg").textContent = `"${t}" … working it out`;
+  try {
+    const reply = await api("", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: t }) });
+    $("micmsg").textContent = reply; toast("Logged"); viewDate = null; load();
+  } catch { $("micmsg").textContent = "Sorry, that didn't save. Please try again."; }
+}
+function typedFallback() {
+  $("micmsg").textContent = "Voice isn't available here. Tap the box below, then the microphone key on your keyboard.";
+  $("food").focus();
+}
+$("micbtn").addEventListener("click", () => {
+  if (!SR) return typedFallback();
+  if (listening) { rec && rec.stop(); return; }
+  rec = new SR(); rec.lang = "en-US"; rec.interimResults = true; rec.continuous = false; heard = "";
+  rec.onresult = e => { heard = Array.from(e.results).map(r => r[0].transcript).join(" "); $("micmsg").textContent = heard; };
+  rec.onerror = e => { listening = false; $("micbtn").classList.remove("on"); if (e.error === "not-allowed" || e.error === "service-not-allowed") $("micmsg").textContent = "Microphone blocked. Allow it in Settings › Safari › Microphone, then try again."; else if (e.error !== "no-speech" && e.error !== "aborted") typedFallback(); };
+  rec.onend = () => { listening = false; $("micbtn").classList.remove("on"); const t = heard.trim(); if (t) sendSpoken(t); else if ($("micmsg").textContent === "Listening…") $("micmsg").textContent = "I didn't hear anything. Tap to try again."; };
+  try { rec.start(); listening = true; $("micbtn").classList.add("on"); $("micmsg").textContent = "Listening…"; } catch { typedFallback(); }
+});
+
 document.addEventListener("visibilitychange", () => { if (!document.hidden && KEY) load(); });
 load();
 }
