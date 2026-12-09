@@ -10,7 +10,7 @@ settings:
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "5.0"
     CODE_SIGN_STYLE: Automatic
-    DEVELOPMENT_TEAM: ""   # filled in on the Mac (Apple Developer Team ID)
+    DEVELOPMENT_TEAM: AP52LP8BSZ
 targets:
   CalorieBuddy:
     type: application
