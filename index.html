@@ -97,7 +97,7 @@ details{margin-top:10px}summary{color:var(--mute);font-size:14px;cursor:pointer;
 
     <div class="mic">
       <button id="micbtn" aria-label="Tap and say what you ate or your weight"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4M8 22h8"/></svg></button>
-      <span id="micmsg">Tap and say what you ate, or "my weight today is 268"</span>
+      <span id="micmsg">Tap and say what you ate, or your weight today</span>
     </div>
 
     <h2>Food</h2>
@@ -112,7 +112,7 @@ details{margin-top:10px}summary{color:var(--mute);font-size:14px;cursor:pointer;
     <h2>Weight</h2>
     <div class="fig"><svg id="wchart" role="img" aria-label="Weight over time"></svg></div>
     <form class="line" id="wf">
-      <input id="wval" type="number" step="0.1" inputmode="decimal" placeholder="Weight for this day (lb)">
+      <input id="wval" type="number" step="0.1" inputmode="decimal" placeholder="Weight for this day">
       <button class="btn">Save</button>
     </form>
     <div class="msg" id="wmsg"></div>
@@ -124,8 +124,9 @@ details{margin-top:10px}summary{color:var(--mute);font-size:14px;cursor:pointer;
 
     <h2>Goals</h2>
     <form id="sf" class="set">
-      <label>Starting weight (lb)<input id="s_start" type="number" step="0.1" inputmode="decimal"></label>
-      <label>Goal weight (lb)<input id="s_goal" type="number" step="0.1" inputmode="decimal"></label>
+      <label>Weight unit<select id="s_unit"><option value="lb">Pounds (lb)</option><option value="kg">Kilograms (kg)</option></select></label>
+      <label>Starting weight (<span class="u">lb</span>)<input id="s_start" type="number" step="0.1" inputmode="decimal"></label>
+      <label>Goal weight (<span class="u">lb</span>)<input id="s_goal" type="number" step="0.1" inputmode="decimal"></label>
       <label>Daily calories<input id="s_cal" type="number" step="10" inputmode="numeric"></label>
       <div style="display:flex;align-items:end"><button class="btn" style="width:100%">Save goals</button></div>
     </form>
@@ -182,19 +183,21 @@ function render() {
   $("arc").style.stroke = left >= 0 ? "var(--tom)" : "var(--ink)";
   $("arc").setAttribute("stroke-dashoffset", String(100 - Math.min(100, eaten / goal * 100)));
   $("eaten").textContent = `${fmt(eaten)} cal`;
-  const W = D.weights, last = W[W.length - 1];
-  $("wnow").textContent = last ? `${last.w} lb` : "—";
-  if (last && S.goal_weight) { const g = last.w - S.goal_weight; $("k3").textContent = "To goal"; $("wgo").textContent = g > 0 ? `${g.toFixed(1)} lb` : "Reached!"; }
-  else { $("k3").textContent = "Goal"; $("wgo").textContent = S.goal_weight ? `${S.goal_weight} lb` : "Not set"; }
+  const W = D.weights, last = W[W.length - 1], U = S.unit || "lb";
+  document.querySelectorAll(".u").forEach(e => e.textContent = U);
+  $("wval").placeholder = `Weight for this day (${U})`;
+  $("wnow").textContent = last ? `${last.w} ${U}` : "—";
+  if (last && S.goal_weight) { const g = last.w - S.goal_weight; $("k3").textContent = "To goal"; $("wgo").textContent = g > 0 ? `${g.toFixed(1)} ${U}` : "Reached!"; }
+  else { $("k3").textContent = "Goal"; $("wgo").textContent = S.goal_weight ? `${S.goal_weight} ${U}` : "Not set"; }
   if (last && S.start_weight && S.goal_weight && S.start_weight > S.goal_weight) {
     const lost = S.start_weight - last.w, tot = S.start_weight - S.goal_weight, pct = Math.max(0, Math.min(1, lost / tot));
     $("progwrap").hidden = false;
-    $("progtxt").textContent = `${lost >= 0 ? "Down" : "Up"} ${Math.abs(lost).toFixed(1)} of ${tot.toFixed(1)} lb to lose (${Math.round(pct * 100)}%)`;
+    $("progtxt").textContent = `${lost >= 0 ? "Down" : "Up"} ${Math.abs(lost).toFixed(1)} of ${tot.toFixed(1)} ${U} to lose (${Math.round(pct * 100)}%)`;
     $("progbar").style.width = (pct * 100) + "%";
   } else $("progwrap").hidden = true;
   renderMeals();
-  $("wlist").innerHTML = W.length ? W.slice().reverse().map(w => `<div class="row"><div class="what">${esc(prettyDay(w.d))}</div><div class="kcal">${esc(w.w)} lb</div><button class="x" data-wdel="${Number(w.id)}" aria-label="Remove">×</button></div>`).join("") : `<div class="empty">No weigh-ins yet.</div>`;
-  if (document.activeElement?.closest?.("#sf") == null) { $("s_start").value = S.start_weight ?? ""; $("s_goal").value = S.goal_weight ?? ""; $("s_cal").value = goal; }
+  $("wlist").innerHTML = W.length ? W.slice().reverse().map(w => `<div class="row"><div class="what">${esc(prettyDay(w.d))}</div><div class="kcal">${esc(w.w)} ${U}</div><button class="x" data-wdel="${Number(w.id)}" aria-label="Remove">×</button></div>`).join("") : `<div class="empty">No weigh-ins yet.</div>`;
+  if (document.activeElement?.closest?.("#sf") == null) { $("s_start").value = S.start_weight ?? ""; $("s_goal").value = S.goal_weight ?? ""; $("s_cal").value = goal; $("s_unit").value = U; }
   drawW(); drawC();
 }
 
@@ -325,8 +328,14 @@ $("wlist").addEventListener("click", async e => {
 });
 $("sf").addEventListener("submit", async e => {
   e.preventDefault(); document.activeElement?.blur();
-  const r = await act({ action: "settings", start_weight: $("s_start").value, goal_weight: $("s_goal").value, daily_calorie_goal: $("s_cal").value });
+  const r = await act({ action: "settings", start_weight: $("s_start").value, goal_weight: $("s_goal").value, daily_calorie_goal: $("s_cal").value, unit: $("s_unit").value });
   $("smsg").textContent = r.message; load();
+});
+$("s_unit").addEventListener("change", () => {
+  // Convert the numbers already in the form so switching units doesn't change your real goals.
+  const f = $("s_unit").value === "kg" ? 0.45359237 : 1 / 0.45359237;
+  for (const id of ["s_start", "s_goal"]) { const v = parseFloat($(id).value); if (v) $(id).value = (Math.round(v * f * 10) / 10).toString(); }
+  document.querySelectorAll(".u").forEach(e => e.textContent = $("s_unit").value);
 });
 // Microphone: speech to text in the browser, then Claude interprets it on the server (same brain as Siri).
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
