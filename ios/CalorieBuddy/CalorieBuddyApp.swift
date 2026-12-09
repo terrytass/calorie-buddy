@@ -23,7 +23,9 @@ struct RootView: View {
 
     var body: some View {
         Group {
-            if model.hasKey { DashboardView() } else { SetupView() }
+            if model.hasKey { DashboardView() }
+            else if model.linkEntry { SetupView() }
+            else { StartingView() }
         }
         .onChange(of: phase) { _, p in
             if p == .active, model.hasKey { Task { await model.reload() } }
@@ -35,6 +37,7 @@ struct RootView: View {
 @MainActor
 final class Model: ObservableObject {
     @Published var hasKey = API.key != nil
+    @Published var linkEntry = false      // they chose to open an existing log with a link
     @Published var data: DayData?
     @Published var viewDate: String?
     @Published var loading = false
@@ -70,6 +73,7 @@ final class Model: ObservableObject {
         data = nil
         viewDate = nil
         hasKey = false
+        linkEntry = true
     }
 
     func reload() async {
@@ -116,5 +120,39 @@ final class Model: ObservableObject {
         var b = body
         if let viewDate { b["date"] = viewDate }
         return try await API.act(b)
+    }
+}
+
+/// First launch: quietly makes the person their own log. Their key is kept in the iCloud Keychain,
+/// so a returning person (new phone or reinstall) goes straight to their existing log instead.
+struct StartingView: View {
+    @EnvironmentObject var model: Model
+    @State private var error: String?
+
+    var body: some View {
+        VStack(spacing: 18) {
+            Spacer()
+            Image(systemName: "fork.knife.circle.fill")
+                .font(.system(size: 72))
+                .foregroundStyle(Color("Tomato"))
+            Text("Calorie Buddy").font(.largeTitle.bold())
+            if let error {
+                Text(error).foregroundStyle(.red).multilineTextAlignment(.center)
+                Button("Try again") { Task { await go() } }.buttonStyle(.borderedProminent)
+            } else {
+                ProgressView("Setting up your log…")
+            }
+            Spacer()
+            Button("I already have a Calorie Buddy link") { model.linkEntry = true }
+                .font(.footnote)
+                .padding(.bottom, 24)
+        }
+        .padding()
+        .task { await go() }
+    }
+
+    private func go() async {
+        error = nil
+        error = await model.startNew(name: "")
     }
 }

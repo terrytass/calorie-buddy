@@ -20,6 +20,9 @@ targets:
       path: CalorieBuddy/Info.plist
       properties:
         ITSAppUsesNonExemptEncryption: false
+        INAlternativeAppNames:
+          - INAlternativeAppName: Calories
+            INAlternativeAppNamePronunciationHint: calories
         CFBundleURLTypes:
           - CFBundleURLName: com.terrytass.caloriebuddy
             CFBundleURLSchemes: [caloriebuddy]

@@ -1,8 +1,9 @@
 import AppIntents
 
 // Siri phrases that work as soon as the app is installed, with no Shortcuts to build.
-// Apple requires the app's name in each built-in phrase ("…in Calorie Buddy").
-// People can also make their own shorter phrase by adding "Log calories" in the Shortcuts app.
+// Apple requires the app's name in each built-in phrase. The app also answers to the alternative
+// name "Calories" (INAlternativeAppNames in project.yml), so "Log \(.applicationName)" lets
+// people say just "Hey Siri, log calories".
 
 struct LogCaloriesIntent: AppIntent {
     static var title: LocalizedStringResource = "Log calories"
@@ -59,6 +60,8 @@ struct CalorieBuddyShortcuts: AppShortcutsProvider {
         AppShortcut(
             intent: LogCaloriesIntent(),
             phrases: [
+                "Log \(.applicationName)",
+                "Log my \(.applicationName)",
                 "Log calories in \(.applicationName)",
                 "Log my calories in \(.applicationName)",
                 "Log food in \(.applicationName)",
