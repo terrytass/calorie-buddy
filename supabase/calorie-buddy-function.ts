@@ -1,0 +1,360 @@
+// Calorie Buddy API: Siri Shortcuts send spoken text or a meal photo here.
+// Claude works out what was said (meal, weight, question, undo) and estimates calories.
+// Replies are short plain-text sentences that the Shortcut reads out loud.
+import Anthropic from "npm:@anthropic-ai/sdk";
+import postgres from "npm:postgres@3.4.5";
+
+const sql = postgres(Deno.env.get("SUPABASE_DB_URL")!, { prepare: false, max: 3 });
+let _client: Anthropic | null = null;
+function ai() {
+  const k = Deno.env.get("ANTHROPIC_API_KEY");
+  if (!k) throw new Error("missing api_key");
+  return (_client ??= new Anthropic({ apiKey: k }));
+}
+const MODEL = "claude-opus-5-5";
+
+type Settings = {
+  start_weight: number | null;
+  goal_weight: number | null;
+  daily_calorie_goal: number;
+  timezone: string;
+  api_key: string;
+};
+
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "content-type, x-app-key",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+};
+const text = (body: string, status = 200) =>
+  new Response(body, { status, headers: { ...CORS, "Content-Type": "text/plain; charset=utf-8" } });
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { ...CORS, "Content-Type": "application/json" } });
+
+function localNow(tz: string) {
+  const d = new Date();
+  const date = new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
+  const time = new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit", weekday: "long" }).format(d);
+  return { date, time };
+}
+
+const fmt = (n: number) => Math.round(n).toLocaleString("en-US");
+
+async function todayTotal(date: string) {
+  const [r] = await sql`select coalesce(sum(calories),0)::int as total from calorie.meals where local_date = ${date}`;
+  return r.total as number;
+}
+
+async function dayLine(s: Settings, date: string) {
+  const total = await todayTotal(date);
+  const left = s.daily_calorie_goal - total;
+  return left >= 0
+    ? `You're at ${fmt(total)} of ${fmt(s.daily_calorie_goal)} calories today, ${fmt(left)} left.`
+    : `You're at ${fmt(total)} calories today, ${fmt(-left)} over your ${fmt(s.daily_calorie_goal)} goal.`;
+}
+
+async function progressLine(s: Settings) {
+  const [latest] = await sql`select weight_lb::float as w from calorie.weights order by local_date desc limit 1`;
+  if (!latest) return "";
+  const parts: string[] = [];
+  if (s.start_weight) {
+    const lost = Number(s.start_weight) - latest.w;
+    parts.push(lost >= 0 ? `down ${lost.toFixed(1)} pounds since you started` : `up ${(-lost).toFixed(1)} pounds since you started`);
+  }
+  if (s.goal_weight) {
+    const togo = latest.w - Number(s.goal_weight);
+    parts.push(togo > 0 ? `${togo.toFixed(1)} pounds to your goal of ${fmt(Number(s.goal_weight))}` : `you've reached your goal weight`);
+  }
+  return parts.length ? `You're ${parts.join(", and ")}.` : "";
+}
+
+const MEAL_SCHEMA = {
+  type: "object",
+  properties: {
+    meal_type: { type: "string", enum: ["breakfast", "lunch", "dinner", "snack", "drink"] },
+    description: { type: "string", description: "Short friendly name of what was eaten, e.g. 'Bowl of tomato soup'" },
+    calories: { type: "integer" },
+    protein_g: { type: "number" },
+    carbs_g: { type: "number" },
+    fat_g: { type: "number" },
+    items: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: { name: { type: "string" }, portion: { type: "string" }, calories: { type: "integer" } },
+        required: ["name", "portion", "calories"],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ["meal_type", "description", "calories", "protein_g", "carbs_g", "fat_g", "items"],
+  additionalProperties: false,
+};
+
+const VOICE_SCHEMA = {
+  type: "object",
+  properties: {
+    intent: {
+      type: "string",
+      enum: ["log_meal", "log_weight", "summary", "undo_last", "set_goal", "unclear"],
+      description:
+        "log_meal: they ate or drank something. log_weight: they report today's body weight. summary: they ask how they are doing / calories left. undo_last: remove/delete/undo the last food entry. set_goal: they set daily calorie goal, goal weight or starting weight. unclear: anything else.",
+    },
+    meal: { anyOf: [MEAL_SCHEMA, { type: "null" }] },
+    weight_lb: { anyOf: [{ type: "number" }, { type: "null" }], description: "Body weight in pounds (convert kg or stone if needed)" },
+    goal: {
+      anyOf: [
+        {
+          type: "object",
+          properties: {
+            daily_calorie_goal: { anyOf: [{ type: "integer" }, { type: "null" }] },
+            goal_weight: { anyOf: [{ type: "number" }, { type: "null" }] },
+            start_weight: { anyOf: [{ type: "number" }, { type: "null" }] },
+          },
+          required: ["daily_calorie_goal", "goal_weight", "start_weight"],
+          additionalProperties: false,
+        },
+        { type: "null" },
+      ],
+    },
+  },
+  required: ["intent", "meal", "weight_lb", "goal"],
+  additionalProperties: false,
+};
+
+const ESTIMATE_RULES = `You estimate calories for a person in the United States who is tracking food to lose weight.
+Use typical American portion sizes unless a size is given (e.g. "a bowl of soup" = about 1.5 cups; "a sandwich" = standard deli sandwich; restaurant/chain items use the chain's published numbers when you know them).
+Give your single best estimate, rounded sensibly (nearest 5 or 10). Do not lowball: hidden oils, butter, dressings and sauces count.
+If they name a meal (breakfast/lunch/dinner/snack) use it; otherwise infer from the local time.`;
+
+async function callClaude(system: string, content: Anthropic.MessageParam["content"], schema: object) {
+  const base = {
+    model: MODEL,
+    max_tokens: 4000,
+    output_config: { effort: "low", format: { type: "json_schema", schema } },
+    system,
+    messages: [{ role: "user", content }],
+  };
+  let res: any;
+  try {
+    res = await ai().beta.messages.create({ ...base, betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" } as any);
+  } catch (e) {
+    if (!(e instanceof Anthropic.BadRequestError)) throw e;
+    console.error("retrying without fallbacks:", e.message);
+    res = await ai().messages.create(base as any);
+  }
+  if (res.stop_reason === "refusal") throw new Error("refused");
+  const t = res.content.find((b: any) => b.type === "text") as any;
+  return JSON.parse(t.text);
+}
+
+async function saveMeal(meal: any, date: string, source: string, spoken: string | null) {
+  await sql`insert into calorie.meals (local_date, meal_type, description, calories, protein_g, carbs_g, fat_g, items, source, spoken_text)
+    values (${date}, ${meal.meal_type}, ${meal.description}, ${meal.calories}, ${meal.protein_g}, ${meal.carbs_g}, ${meal.fat_g}, ${sql.json(meal.items)}, ${source}, ${spoken})`;
+}
+
+async function handleVoice(s: Settings, said: string) {
+  const { date, time } = localNow(s.timezone);
+  const out = await callClaude(
+    `${ESTIMATE_RULES}\nYou are the brain of a voice calorie tracker called Calorie Buddy. Classify what the person said and fill the fields. Local time is ${time}.`,
+    `They said: "${said}"`,
+    VOICE_SCHEMA,
+  );
+
+  if (out.intent === "log_meal" && out.meal) {
+    await saveMeal(out.meal, date, "voice", said);
+    return `Logged ${out.meal.description.toLowerCase()} for ${out.meal.meal_type}, about ${fmt(out.meal.calories)} calories. ${await dayLine(s, date)}`;
+  }
+  if (out.intent === "log_weight" && out.weight_lb) {
+    const w = Math.round(out.weight_lb * 10) / 10;
+    await sql`insert into calorie.weights (local_date, weight_lb) values (${date}, ${w})
+      on conflict (local_date) do update set weight_lb = excluded.weight_lb, logged_at = now()`;
+    if (!s.start_weight) await sql`update calorie.settings set start_weight = ${w}, start_date = ${date}, updated_at = now()`;
+    const [prev] = await sql`select weight_lb::float as w from calorie.weights where local_date < ${date} order by local_date desc limit 1`;
+    const change = prev ? ` That's ${w <= prev.w ? "down" : "up"} ${Math.abs(w - prev.w).toFixed(1)} from last time.` : "";
+    const fresh = { ...s, start_weight: s.start_weight ?? w };
+    return `Saved your weight: ${w} pounds.${change} ${await progressLine(fresh)}`.trim();
+  }
+  if (out.intent === "summary") {
+    return `${await dayLine(s, date)} ${await progressLine(s)}`.trim();
+  }
+  if (out.intent === "undo_last") {
+    const [gone] = await sql`delete from calorie.meals where id = (select id from calorie.meals order by logged_at desc limit 1) returning description, calories`;
+    if (!gone) return "There's nothing to remove yet.";
+    return `Removed ${gone.description.toLowerCase()}, ${fmt(gone.calories)} calories. ${await dayLine(s, date)}`;
+  }
+  if (out.intent === "set_goal" && out.goal) {
+    const g = out.goal;
+    await sql`update calorie.settings set
+      daily_calorie_goal = coalesce(${g.daily_calorie_goal}, daily_calorie_goal),
+      goal_weight = coalesce(${g.goal_weight}, goal_weight),
+      start_weight = coalesce(${g.start_weight}, start_weight),
+      start_date = case when ${g.start_weight}::numeric is not null then ${date}::date else start_date end,
+      updated_at = now()`;
+    const bits = [];
+    if (g.daily_calorie_goal) bits.push(`daily goal ${fmt(g.daily_calorie_goal)} calories`);
+    if (g.goal_weight) bits.push(`goal weight ${g.goal_weight} pounds`);
+    if (g.start_weight) bits.push(`starting weight ${g.start_weight} pounds`);
+    return `Updated your ${bits.join(" and ")}.`;
+  }
+  return `Sorry, I didn't catch that. Try something like "I had tomato soup for lunch" or "my weight today is 268 pounds".`;
+}
+
+async function handlePhoto(s: Settings, bytes: Uint8Array, mime: string, note: string, forDate = "") {
+  const now = localNow(s.timezone);
+  const time = now.time;
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(forDate) ? forDate : now.date;
+  const media = ["image/jpeg", "image/png", "image/webp", "image/gif"].includes(mime) ? mime : "image/jpeg";
+  let b64 = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) b64 += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  b64 = btoa(b64);
+  const meal = await callClaude(
+    `${ESTIMATE_RULES}\nYou are looking at a photo of a meal someone is about to eat. Identify every food and drink, estimate each portion from the plate size and context, and total the calories. Local time is ${time}.`,
+    [
+      { type: "image", source: { type: "base64", media_type: media as any, data: b64 } },
+      { type: "text", text: note ? `They added: "${note}"` : "Estimate the calories in this meal." },
+    ],
+    MEAL_SCHEMA,
+  );
+  await saveMeal(meal, date, "photo", note || null);
+  return `Logged ${meal.description.toLowerCase()} for ${meal.meal_type}, about ${fmt(meal.calories)} calories. ${await dayLine(s, date)}`;
+}
+
+async function report(s: Settings) {
+  const { date } = localNow(s.timezone);
+  const tz = s.timezone;
+  const meals = await sql`select meal_type, description, calories, to_char(logged_at at time zone ${tz}, 'FMHH12:MI am') as t
+    from calorie.meals where local_date = ${date} order by logged_at`;
+  const days = await sql`select to_char(local_date, 'Dy Mon DD') as d, sum(calories)::int as c from calorie.meals
+    where local_date > ${date}::date - 14 group by local_date order by local_date desc`;
+  const weights = await sql`select to_char(local_date, 'Dy Mon DD') as d, weight_lb::float as w from calorie.weights order by local_date desc limit 14`;
+  const L: string[] = [];
+  L.push(`CALORIE BUDDY — ${new Date().toLocaleDateString("en-US", { timeZone: tz, weekday: "long", month: "long", day: "numeric" })}`, "");
+  L.push(await dayLine(s, date));
+  const p = await progressLine(s);
+  if (p) L.push(p);
+  L.push("", "TODAY");
+  if (!meals.length) L.push("  Nothing logged yet.");
+  for (const m of meals) L.push(`  ${m.t.padEnd(9)} ${String(m.calories).padStart(5)}  ${m.description} (${m.meal_type})`);
+  L.push("", `GOALS: ${fmt(s.daily_calorie_goal)} cal/day · start ${s.start_weight ?? "not set"} lb · goal ${s.goal_weight ?? "not set"} lb`);
+  L.push("", "LAST 14 DAYS (calories)");
+  if (!days.length) L.push("  No days logged yet.");
+  for (const d of days) L.push(`  ${d.d}  ${String(fmt(d.c)).padStart(6)}  ${d.c > s.daily_calorie_goal ? "over" : "ok"}`);
+  L.push("", "WEIGHT (lb)");
+  if (!weights.length) L.push("  No weigh-ins yet.");
+  for (const w of weights) L.push(`  ${w.d}  ${w.w}`);
+  return L.join("\n");
+}
+
+async function appData(s: Settings, day: string | null) {
+  const { date: today } = localNow(s.timezone);
+  const date = day && /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : today;
+  const tz = s.timezone;
+  const [st] = await sql`select start_weight::float, start_date::text, goal_weight::float, daily_calorie_goal, timezone from calorie.settings where id = 1`;
+  const meals = await sql`select id::int, meal_type, description, calories, protein_g::float, carbs_g::float, fat_g::float, source,
+      to_char(logged_at at time zone ${tz}, 'FMHH12:MI am') as t
+    from calorie.meals where local_date = ${date} order by logged_at`;
+  const days = await sql`select local_date::text as d, sum(calories)::int as c from calorie.meals
+    where local_date > ${today}::date - 30 group by local_date order by local_date`;
+  const weights = await sql`select id::int, local_date::text as d, weight_lb::float as w from calorie.weights order by local_date`;
+  return { today, date, settings: st, meals, days, weights };
+}
+
+async function appAction(s: Settings, b: any) {
+  const { date: today } = localNow(s.timezone);
+  const day = typeof b.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(b.date) ? b.date : today;
+  const n = (v: unknown) => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
+  switch (b.action) {
+    case "add_food": {
+      const said = String(b.text ?? "").trim().slice(0, 1000);
+      if (!said) return { message: "Type what you ate first." };
+      const { time } = localNow(s.timezone);
+      const meal = await callClaude(
+        `${ESTIMATE_RULES}\nEstimate this food entry typed into a calorie tracker. Local time is ${time}.`,
+        `They ate: "${said}"`,
+        MEAL_SCHEMA,
+      );
+      await saveMeal(meal, day, "manual", said);
+      return { message: `Added ${meal.description}: about ${fmt(meal.calories)} calories.` };
+    }
+    case "update_meal": {
+      const cal = n(b.calories);
+      await sql`update calorie.meals set
+        description = coalesce(${b.description ? String(b.description).slice(0, 200) : null}, description),
+        calories = coalesce(${cal === null ? null : Math.max(0, Math.round(cal))}::int, calories),
+        meal_type = coalesce(${["breakfast", "lunch", "dinner", "snack", "drink"].includes(b.meal_type) ? b.meal_type : null}, meal_type)
+        where id = ${n(b.id)}`;
+      return { message: "Saved." };
+    }
+    case "delete_meal":
+      await sql`delete from calorie.meals where id = ${n(b.id)}`;
+      return { message: "Removed." };
+    case "log_weight": {
+      const w = n(b.weight);
+      if (!w || w < 50 || w > 900) return { message: "Enter a weight in pounds." };
+      await sql`insert into calorie.weights (local_date, weight_lb) values (${day}, ${w})
+        on conflict (local_date) do update set weight_lb = excluded.weight_lb, logged_at = now()`;
+      if (!s.start_weight) await sql`update calorie.settings set start_weight = ${w}, start_date = ${day}`;
+      return { message: `Saved ${w} lb.` };
+    }
+    case "delete_weight":
+      await sql`delete from calorie.weights where id = ${n(b.id)}`;
+      return { message: "Removed." };
+    case "settings": {
+      const cal = n(b.daily_calorie_goal);
+      if (cal !== null && (cal < 800 || cal > 6000)) return { message: "Daily goal should be between 800 and 6,000." };
+      await sql`update calorie.settings set
+        start_weight = ${n(b.start_weight)}, goal_weight = ${n(b.goal_weight)},
+        daily_calorie_goal = coalesce(${cal === null ? null : Math.round(cal)}::int, daily_calorie_goal),
+        start_date = coalesce(start_date, ${today}::date), updated_at = now()`;
+      return { message: "Goals saved." };
+    }
+  }
+  return { message: "Unknown action." };
+}
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
+  try {
+    const url = new URL(req.url);
+    const [s] = (await sql`select start_weight::float, goal_weight::float, daily_calorie_goal, timezone, api_key from calorie.settings where id = 1`) as unknown as Settings[];
+    const key = url.searchParams.get("key") ?? req.headers.get("x-app-key");
+    if (!key || key !== s.api_key) return text("Calorie Buddy: wrong or missing key.", 401);
+
+    if (url.searchParams.get("view") === "report") return text(await report(s));
+    if (url.searchParams.get("view") === "data") return json(await appData(s, url.searchParams.get("date")));
+    if (req.method === "POST" && url.searchParams.get("view") === "action") return json(await appAction(s, await req.json()));
+    const ctype = req.headers.get("content-type") ?? "";
+    if (req.method === "POST" && ctype.includes("multipart/form-data")) {
+      const form = await req.formData();
+      const photo = form.get("photo");
+      const note = String(form.get("note") ?? form.get("text") ?? "").trim();
+      if (photo instanceof File && photo.size > 0) {
+        return text(await handlePhoto(s, new Uint8Array(await photo.arrayBuffer()), photo.type, note, String(form.get("date") ?? "")));
+      }
+      if (note) return text(await handleVoice(s, note));
+      return text("I didn't get a photo or any words.", 400);
+    }
+    if (req.method === "POST" && ctype.startsWith("image/")) {
+      return text(await handlePhoto(s, new Uint8Array(await req.arrayBuffer()), ctype, url.searchParams.get("note") ?? ""));
+    }
+    let said = url.searchParams.get("text") ?? "";
+    if (req.method === "POST" && !said) {
+      if (ctype.includes("application/json")) said = (await req.json()).text ?? "";
+      else said = await req.text();
+    }
+    said = said.trim();
+    if (!said) {
+      const { date } = localNow(s.timezone);
+      return text(`${await dayLine(s, date)} ${await progressLine(s)}`.trim());
+    }
+    return text(await handleVoice(s, said.slice(0, 1000)));
+  } catch (e) {
+    console.error(e);
+    const msg = String((e as Error)?.message ?? e);
+    if (msg.includes("authentication") || msg.includes("api_key") || msg.includes("401"))
+      return text("Calorie Buddy can't reach the AI yet. The Anthropic API key needs to be added.", 500);
+    return text("Sorry, something went wrong saving that. Please try again.", 500);
+  }
+});
