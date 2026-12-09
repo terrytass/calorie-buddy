@@ -49,7 +49,7 @@ struct CalorieBuddyMenuIntent: AppIntent, ForegroundContinuableIntent {
         case .photo:
             UserDefaults.standard.set(true, forKey: "cb_open_camera")
             try await requestToContinueInForeground("Opening the camera.")
-            return .result(dialog: "Take a photo of your meal.")
+            return await Reply.run(requireKey: false) { "Take a photo of your meal." }
         }
     }
 }
@@ -118,8 +118,8 @@ struct HowAmIDoingIntent: AppIntent {
 }
 
 enum Reply {
-    static func run(_ work: () async throws -> String) async -> some IntentResult & ProvidesDialog {
-        guard API.key != nil else {
+    static func run(requireKey: Bool = true, _ work: () async throws -> String) async -> some IntentResult & ProvidesDialog {
+        guard !requireKey || API.key != nil else {
             return .result(dialog: "Open Calorie Buddy once first to set up your log.")
         }
         do {
