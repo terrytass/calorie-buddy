@@ -23,7 +23,7 @@ enum BuddyAction: String, AppEnum {
 
 struct CalorieBuddyMenuIntent: AppIntent, ForegroundContinuableIntent {
     static var title: LocalizedStringResource = "Calorie Buddy"
-    static var description = IntentDescription("Siri asks what you'd like to do: add food, add weight, challenge a meal, take a photo, or hear how you're doing.")
+    static var description = IntentDescription("Asks what you'd like to do: add food, add weight, challenge a meal, take a photo, or hear how you're doing.")
     static var openAppWhenRun = false
 
     @Parameter(title: "What to do",
