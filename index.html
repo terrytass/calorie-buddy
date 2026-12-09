@@ -129,8 +129,10 @@ const store = { get(k){ try { return localStorage.getItem(k); } catch { return n
 let KEY = null, D = null, viewDate = null, editing = null;
 
 const m = location.hash.match(/k=([0-9a-f]+)/i);
-if (m) { store.set("cb_key", m[1]); history.replaceState(null, "", location.pathname); }
-KEY = store.get("cb_key");
+if (m) store.set("cb_key", m[1]);
+KEY = (m && m[1]) || store.get("cb_key");
+// Keep the key in the address so "Add to Home Screen" saves it too (iPhone home-screen apps have their own storage).
+if (KEY && !m) history.replaceState(null, "", location.pathname + "#k=" + KEY);
 
 function toast(t) { const el = $("toast"); el.textContent = t; el.classList.add("on"); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove("on"), 2600); }
 async function api(path, opts = {}) {
@@ -142,7 +144,7 @@ async function api(path, opts = {}) {
 const act = body => api("view=action", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...body, date: viewDate }) });
 
 function showSetup(msg) { $("setup").hidden = false; $("app").hidden = true; $("goalline").textContent = msg || ""; }
-$("keyf").addEventListener("submit", e => { e.preventDefault(); const v = $("keyin").value.trim(); if (!v) return; KEY = v; store.set("cb_key", v); $("setup").hidden = true; load(); });
+$("keyf").addEventListener("submit", e => { e.preventDefault(); const v = $("keyin").value.trim(); if (!v) return; KEY = v; store.set("cb_key", v); history.replaceState(null, "", location.pathname + "#k=" + v); $("setup").hidden = true; load(); });
 
 function addDays(d, n) { const t = new Date(d + "T12:00:00Z"); t.setUTCDate(t.getUTCDate() + n); return t.toISOString().slice(0, 10); }
 function prettyDay(d) { return new Date(d + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric", timeZone: "UTC" }); }
