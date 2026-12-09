@@ -56,6 +56,15 @@ final class Model: ObservableObject {
         }
     }
 
+    func startNew(name: String) async -> String? {
+        do {
+            let k = try await API.signup(name: name)
+            return await signIn(k)
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
     func signOut() {
         API.key = nil
         data = nil

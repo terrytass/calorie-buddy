@@ -1,15 +1,46 @@
 import Foundation
+import Security
 import UIKit
 
 // Talks to the Calorie Buddy server (Supabase edge function). Same endpoints the web app and Siri shortcuts use.
 enum API {
     static let base = URL(string: "https://zlanpgstrxnfgvkjkvlg.supabase.co/functions/v1/calorie-buddy")!
     static let keyName = "cb_key"
-    static let suite = UserDefaults.standard
+    static let signupToken = "cb-ios-7f3a9c2e51"
 
+    /// The person's private key. Kept in the iCloud Keychain so it survives reinstalling the app
+    /// and follows them to a new iPhone.
     static var key: String? {
-        get { suite.string(forKey: keyName) }
-        set { suite.set(newValue, forKey: keyName) }
+        get { Keychain.read(keyName) ?? UserDefaults.standard.string(forKey: keyName) }
+        set {
+            if let newValue { Keychain.write(keyName, newValue) } else { Keychain.delete(keyName) }
+            UserDefaults.standard.set(newValue, forKey: keyName)
+        }
+    }
+
+    /// First launch for a new person: make them their own log, set up for where they live.
+    static func signup(name: String) async throws -> String {
+        var req = URLRequest(url: URL(string: base.absoluteString + "?view=signup")!)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(signupToken, forHTTPHeaderField: "x-signup-token")
+        let loc = Locale.current
+        let code = loc.region?.identifier ?? "US"
+        let country = Locale(identifier: "en_US").localizedString(forRegionCode: code) ?? "the United States"
+        let body: [String: Any] = [
+            "name": name,
+            "timezone": TimeZone.current.identifier,
+            "unit": loc.measurementSystem == .us ? "lb" : "kg",
+            "region": code == "US" ? "the United States" : country,
+        ]
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        req.timeoutInterval = 30
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        guard (resp as? HTTPURLResponse)?.statusCode == 200, let k = obj?["key"] as? String else {
+            throw Failure.server((obj?["error"] as? String) ?? "Couldn't start your log. Check your internet connection and try again.")
+        }
+        return k
     }
 
     /// Accepts a pasted invite link (…#k=KEY), a caloriebuddy://k=KEY link, or a bare key.
@@ -198,4 +229,33 @@ enum Day {
 
 extension Int {
     var grouped: String { NumberFormatter.localizedString(from: NSNumber(value: self), number: .decimal) }
+}
+
+// MARK: - Keychain (synced with iCloud Keychain when it's on)
+
+enum Keychain {
+    private static func query(_ account: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: "com.terrytass.caloriebuddy",
+         kSecAttrAccount as String: account,
+         kSecAttrSynchronizable as String: kCFBooleanTrue!]
+    }
+    static func read(_ account: String) -> String? {
+        var q = query(account)
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var out: AnyObject?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
+        return String(data: d, encoding: .utf8)
+    }
+    static func write(_ account: String, _ value: String) {
+        delete(account)
+        var q = query(account)
+        q[kSecValueData as String] = Data(value.utf8)
+        q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        SecItemAdd(q as CFDictionary, nil)
+    }
+    static func delete(_ account: String) {
+        SecItemDelete(query(account) as CFDictionary)
+    }
 }

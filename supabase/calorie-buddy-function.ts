@@ -29,7 +29,7 @@ type Settings = {
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "content-type, x-app-key",
+  "Access-Control-Allow-Headers": "content-type, x-app-key, x-signup-token",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
 };
 const text = (body: string, status = 200) =>
@@ -374,10 +374,30 @@ async function appAction(s: Settings, b: any) {
   return { message: "Unknown action." };
 }
 
+// New person, first launch of the iPhone app: make their own private log and hand back its key.
+// Only the app knows SIGNUP_TOKEN, and at most 25 new logs a day can be made, to protect the AI credit.
+const SIGNUP_TOKEN = "cb-ios-7f3a9c2e51";
+async function signup(req: Request): Promise<[unknown, number]> {
+  if (req.headers.get("x-signup-token") !== SIGNUP_TOKEN) return [{ error: "not allowed" }, 403];
+  const b = await req.json().catch(() => ({}));
+  const [{ n }] = await sql`select count(*)::int as n from calorie.settings where created_at > now() - interval '1 day'`;
+  if (n >= 25) return [{ error: "Too many new logs today. Please try again tomorrow." }, 429];
+  let tz = typeof b.timezone === "string" ? b.timezone.slice(0, 60) : "America/New_York";
+  try { new Intl.DateTimeFormat("en-US", { timeZone: tz }); } catch { tz = "America/New_York"; }
+  const unit = b.unit === "kg" ? "kg" : "lb";
+  const region = typeof b.region === "string" && b.region.trim() ? b.region.trim().slice(0, 60) : "the United States";
+  const name = typeof b.name === "string" && b.name.trim() ? b.name.trim().slice(0, 60) : "New person";
+  const [row] = await sql`insert into calorie.settings (name, unit, region, timezone, daily_calorie_goal)
+    values (${name}, ${unit}, ${region}, ${tz}, 2000) returning api_key`;
+  console.log("signup:", JSON.stringify({ unit, region, tz }));
+  return [{ key: row.api_key }, 200];
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   try {
     const url = new URL(req.url);
+    if (req.method === "POST" && url.searchParams.get("view") === "signup") return json(...(await signup(req)));
     const key = url.searchParams.get("key") ?? req.headers.get("x-app-key");
     if (!key || key.length < 16) return text("Calorie Buddy: wrong or missing key.", 401);
     const [s] = (await sql`select id, name, unit, region, start_weight::float, goal_weight::float, daily_calorie_goal, timezone, api_key

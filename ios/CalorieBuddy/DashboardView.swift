@@ -19,16 +19,32 @@ struct DashboardView: View {
                 if let d = model.data {
                     VStack(alignment: .leading, spacing: 18) {
                         dayHeader(d)
+                        if d.settings.start_weight == nil && d.settings.goal_weight == nil {
+                            Label("New here? Scroll down to **Goals** to set your weight and daily calories.", systemImage: "hand.wave")
+                                .font(.callout)
+                                .padding(12)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(RoundedRectangle(cornerRadius: 12).fill(Color("Tomato").opacity(0.12)))
+                        }
                         GaugeCard(data: d)
                         micCard
                         foodSection(d)
                         weightSection(d)
                         historySection(d)
                         GoalsForm(settings: d.settings)
-                        Button("Switch to a different log") { confirmSignOut = true }
-                            .font(.footnote)
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 8)
+                        VStack(spacing: 10) {
+                            Button {
+                                if let k = API.key {
+                                    UIPasteboard.general.string = "https://terrytass.github.io/calorie-buddy/#k=\(k)"
+                                    model.lastMessage = "Your private link is copied. Keep it somewhere safe, e.g. in Notes. It also opens your log on a computer."
+                                    model.lastWasError = false
+                                }
+                            } label: { Label("Copy my private link", systemImage: "link") }
+                            Button("Switch to a different log") { confirmSignOut = true }
+                        }
+                        .font(.footnote)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 8)
                     }
                     .padding()
                 } else if let e = model.loadError {
@@ -70,7 +86,7 @@ struct DashboardView: View {
             .confirmationDialog("Switch to a different log?", isPresented: $confirmSignOut, titleVisibility: .visible) {
                 Button("Switch", role: .destructive) { model.signOut() }
             } message: {
-                Text("You'll need your link again to come back to this log. Nothing is deleted.")
+                Text("Copy your private link first. You'll need it to come back to this log. Nothing is deleted.")
             }
         }
     }
