@@ -83,6 +83,20 @@ final class Model: ObservableObject {
         linkEntry = true
     }
 
+    /// "Delete my data": erases this person's log on the server, then starts them fresh.
+    func deleteEverything() async {
+        do {
+            _ = try await API.act(["action": "delete_account"])
+            API.key = nil
+            data = nil
+            viewDate = nil
+            linkEntry = false
+            hasKey = false
+        } catch {
+            lastMessage = error.localizedDescription
+        }
+    }
+
     func reload() async {
         guard hasKey else { return }
         loading = true

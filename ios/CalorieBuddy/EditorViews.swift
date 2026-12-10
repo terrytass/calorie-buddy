@@ -111,6 +111,7 @@ struct GoalsForm: View {
     @State private var goal = ""
     @State private var daily = ""
     @State private var loaded = false
+    @State private var confirmDelete = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -150,6 +151,21 @@ struct GoalsForm: View {
             }
             .padding()
             .background(RoundedRectangle(cornerRadius: 16).fill(Color(.secondarySystemBackground)))
+
+            HStack {
+                Link("Privacy policy", destination: URL(string: "https://terrytass.github.io/calorie-buddy/privacy.html")!)
+                Spacer()
+                Button("Delete my data", role: .destructive) { confirmDelete = true }
+            }
+            .font(.footnote)
+            .padding(.top, 8)
+        }
+        .confirmationDialog("Delete all your food, weights and goals? This can't be undone.",
+                            isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Delete everything", role: .destructive) {
+                Task { await model.deleteEverything() }
+            }
+            Button("Cancel", role: .cancel) {}
         }
         .onAppear(perform: fill)
         .onChange(of: settings.daily_calorie_goal) { _, _ in fill() }

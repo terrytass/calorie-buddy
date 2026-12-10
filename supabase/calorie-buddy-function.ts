@@ -164,7 +164,17 @@ Use typical portion sizes for ${s.region} unless a size is given (e.g. "a bowl o
 Give your single best estimate, rounded sensibly (nearest 5 or 10). Do not lowball: hidden oils, butter, dressings and sauces count.
 If they name a meal (breakfast/lunch/dinner/snack) use it; otherwise infer from the local time.`;
 
-async function callClaude(system: string, content: Anthropic.MessageParam["content"], schema: object) {
+// Each person gets this many AI estimates a day (UTC day), so a shared link can't run up the Anthropic bill.
+const DAILY_AI_LIMIT = 60;
+class LimitError extends Error {}
+async function spend(s: Settings) {
+  const [{ n }] = await sql`insert into calorie.ai_usage (user_id, day, n) values (${s.id}, current_date, 1)
+    on conflict (user_id, day) do update set n = calorie.ai_usage.n + 1 returning n`;
+  if (n > DAILY_AI_LIMIT) throw new LimitError("daily limit");
+}
+
+async function callClaude(s: Settings, system: string, content: Anthropic.MessageParam["content"], schema: object) {
+  await spend(s);
   const base = {
     model: MODEL,
     max_tokens: 4000,
@@ -187,6 +197,7 @@ async function handleVoice(s: Settings, said: string) {
   const { date, time } = localNow(s.timezone);
   const todays = await sql`select id::int, description, calories, meal_type, items from calorie.meals where user_id = ${s.id} and local_date = ${date} order by logged_at`;
   const out = await callClaude(
+    s,
     `${ESTIMATE_RULES_FOR(s)}\n${CORRECTION_RULES}\nYou are the brain of a voice calorie tracker called Calorie Buddy. Classify what the person said and fill the fields. Local time is ${time}. They record body weight in ${unitWord(s)}.\nFood already logged today (JSON): ${JSON.stringify(todays)}`,
     `They said: "${said}"`,
     VOICE_SCHEMA,
@@ -249,6 +260,7 @@ async function handlePhoto(s: Settings, bytes: Uint8Array, mime: string, note: s
   for (let i = 0; i < bytes.length; i += chunk) b64 += String.fromCharCode(...bytes.subarray(i, i + chunk));
   b64 = btoa(b64);
   const meal = await callClaude(
+    s,
     `${ESTIMATE_RULES_FOR(s)}\nYou are looking at a photo of a meal someone is about to eat. Identify every food and drink, estimate each portion from the plate size and context, and total the calories. Local time is ${time}.`,
     [
       { type: "image", source: { type: "base64", media_type: media as any, data: b64 } },
@@ -310,6 +322,7 @@ async function appAction(s: Settings, b: any) {
       if (!said) return { message: "Type what you ate first." };
       const { time } = localNow(s.timezone);
       const meal = await callClaude(
+    s,
         `${ESTIMATE_RULES_FOR(s)}\nEstimate this food entry typed into a calorie tracker. Local time is ${time}.`,
         `They ate: "${said}"`,
         MEAL_SCHEMA,
@@ -332,6 +345,7 @@ async function appAction(s: Settings, b: any) {
       if (!m) return { message: "Couldn't find that entry." };
       if (!feedback) return { message: "Say or type what's wrong first." };
       const out = await callClaude(
+    s,
         `${ESTIMATE_RULES_FOR(s)}\n${CORRECTION_RULES}`,
         `Logged entry (JSON): ${JSON.stringify(m)}\nTheir correction: "${feedback}"`,
         CORRECTION_SCHEMA,
@@ -351,6 +365,14 @@ async function appAction(s: Settings, b: any) {
       if (!s.start_weight) await sql`update calorie.settings set start_weight = ${w}, start_date = ${day} where id = ${s.id}`;
       return { message: `Saved ${w} ${s.unit}.` };
     }
+    case "delete_account":
+      // "Delete my data" in the app: removes everything this person has logged, and their log itself.
+      await sql`delete from calorie.meals where user_id = ${s.id}`;
+      await sql`delete from calorie.weights where user_id = ${s.id}`;
+      await sql`delete from calorie.ai_usage where user_id = ${s.id}`;
+      await sql`delete from calorie.settings where id = ${s.id}`;
+      console.log("account deleted:", s.id);
+      return { message: "All your data has been deleted.", deleted: true };
     case "delete_weight":
       await sql`delete from calorie.weights where id = ${n(b.id)} and user_id = ${s.id}`;
       return { message: "Removed." };
@@ -441,6 +463,10 @@ Deno.serve(async (req) => {
     }
     return text(await handleVoice(s, said.slice(0, 1000)));
   } catch (e) {
+    if (e instanceof LimitError) {
+      const m = "You've reached today's limit of AI estimates. It resets tomorrow.";
+      return new URL(req.url).searchParams.get("view") === "action" ? json({ message: m }) : text(m);
+    }
     console.error(e);
     const msg = String((e as Error)?.message ?? e);
     if (msg.includes("authentication") || msg.includes("missing api_key") || msg.includes("401"))
