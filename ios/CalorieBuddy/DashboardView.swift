@@ -5,6 +5,7 @@ import SwiftUI
 struct DashboardView: View {
     @EnvironmentObject var model: Model
     @StateObject private var dictation = Dictation()
+    @StateObject private var askDictation = Dictation()
     @State private var foodText = ""
     @State private var weightText = ""
     @State private var askText = ""
@@ -215,6 +216,11 @@ struct DashboardView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 }
+                if let p = m.protein_g, let c = m.carbs_g, let f = m.fat_g {
+                    Text("Protein \(Int(p.rounded()))g · Carbs \(Int(c.rounded()))g · Fat \(Int(f.rounded()))g")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
                 Text(([m.meal_type.capitalized, m.t, m.source == "photo" ? "photo" : nil].compactMap { $0 }).joined(separator: " · "))
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
@@ -238,12 +244,24 @@ struct DashboardView: View {
                     .padding(.horizontal, 12)
                     .frame(height: 42)
                     .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(.separator), lineWidth: 1))
+                Button {
+                    askDictation.toggle { said in askText = said; ask() }
+                } label: {
+                    Image(systemName: askDictation.isListening ? "stop.fill" : "mic.fill")
+                        .font(.body.weight(.semibold)).foregroundStyle(.white).frame(width: 42, height: 42)
+                        .background(Circle().fill(askDictation.isListening ? Color.red : Color("Tomato")))
+                }
+                .accessibilityLabel(askDictation.isListening ? "Stop" : "Say your question")
                 Button(action: ask) {
-                    Text("Ask").font(.subheadline.weight(.semibold)).frame(width: 56, height: 42)
+                    Text("Ask").font(.subheadline.weight(.semibold)).frame(width: 52, height: 42)
                 }
                 .buttonStyle(.bordered)
                 .disabled(askText.trimmingCharacters(in: .whitespaces).isEmpty || asking)
             }
+            if askDictation.isListening {
+                Text(askDictation.transcript.isEmpty ? "Listening… tap the square to stop" : "“\(askDictation.transcript)”").font(.footnote)
+            }
+            if let p = askDictation.problem { Text(p).font(.footnote).foregroundStyle(.red) }
             if asking { HStack(spacing: 6) { ProgressView(); Text("Thinking…") }.font(.footnote) }
             if let askAnswer { Text(askAnswer).font(.footnote) }
             Text("Answers only. Nothing is added to your log.").font(.caption2).foregroundStyle(.tertiary)
