@@ -119,6 +119,12 @@ enum API {
         return String(data: try await send(req), encoding: .utf8) ?? ""
     }
 
+    // MARK: Ask about food (answers only, never logs)
+
+    static func ask(_ question: String) async throws -> String {
+        try await act(["action": "ask", "text": String(question.prefix(300))])
+    }
+
     // MARK: Meal photo
 
     static func photo(_ image: UIImage, note: String = "", date: String?) async throws -> String {
@@ -172,11 +178,19 @@ struct UserSettings: Decodable {
     var u: String { unit ?? "lb" }
 }
 
+struct MealItem: Decodable, Hashable {
+    let name: String
+    let portion: String?
+    let calories: Int?
+}
+
 struct Meal: Decodable, Identifiable, Hashable {
     let id: Int
     let meal_type: String
     let description: String
     let calories: Int
+    let qty: Int?
+    let items: [MealItem]?
     let protein_g: Double?
     let carbs_g: Double?
     let fat_g: Double?

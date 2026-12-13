@@ -7,6 +7,9 @@ struct DashboardView: View {
     @StateObject private var dictation = Dictation()
     @State private var foodText = ""
     @State private var weightText = ""
+    @State private var askText = ""
+    @State private var askAnswer: String?
+    @State private var asking = false
     @State private var editing: Meal?
     @State private var photoItem: PhotosPickerItem?
     @State private var showCamera = false
@@ -29,6 +32,7 @@ struct DashboardView: View {
                         GaugeCard(data: d)
                         micCard
                         foodSection(d)
+                        askCard
                         weightSection(d)
                         historySection(d)
                         GoalsForm(settings: d.settings)
@@ -138,34 +142,27 @@ struct DashboardView: View {
                     Text("Nothing logged yet.").foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.vertical, 22)
                 }
                 ForEach(d.meals) { m in
-                    HStack(alignment: .center, spacing: 12) {
-                        Button { editing = m } label: {
-                            HStack(alignment: .center, spacing: 12) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(m.description)
-                                        .font(.body)
-                                        .foregroundStyle(.primary)
-                                        .multilineTextAlignment(.leading)
-                                    Text(([m.meal_type, m.t, m.source == "photo" ? "photo" : nil].compactMap { $0 } + ["tap to edit or correct"]).joined(separator: " · "))
-                                        .font(.footnote)
-                                        .foregroundStyle(.secondary)
-                                        .multilineTextAlignment(.leading)
-                                }
-                                Spacer(minLength: 8)
-                                Text(m.calories.grouped).font(.title2.bold()).foregroundStyle(.primary)
+                    HStack(alignment: .top, spacing: 10) {
+                        Button { editing = m } label: { mealRow(m) }
+                            .buttonStyle(.plain)
+                        VStack(spacing: 6) {
+                            Button {
+                                Task { await model.run("Adding another…") { try await model.act(["action": "set_qty", "id": m.id, "qty": (m.qty ?? 1) + 1]) } }
+                            } label: {
+                                Image(systemName: "plus.circle").font(.body).foregroundStyle(Color("Tomato")).frame(width: 28, height: 28)
                             }
-                            .contentShape(Rectangle())
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Add another \(m.description)")
+                            Button {
+                                Task { await model.run("Removing…") { try await model.act(["action": "delete_meal", "id": m.id]) } }
+                            } label: {
+                                Image(systemName: "xmark").font(.footnote.weight(.medium)).foregroundStyle(.secondary).frame(width: 28, height: 28)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Remove \(m.description)")
                         }
-                        .buttonStyle(.plain)
-                        Button {
-                            Task { await model.run("Removing…") { try await model.act(["action": "delete_meal", "id": m.id]) } }
-                        } label: {
-                            Image(systemName: "xmark").font(.body.weight(.medium)).foregroundStyle(.secondary).frame(width: 32, height: 32)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Remove \(m.description)")
                     }
-                    .padding(.vertical, 14).padding(.horizontal, 16)
+                    .padding(.vertical, 10).padding(.horizontal, 14)
                     if m.id != d.meals.last?.id { Divider().padding(.horizontal, 16) }
                 }
             }
@@ -195,6 +192,75 @@ struct DashboardView: View {
             }
         }
         .photosPicker(isPresented: $showLibrary, selection: $photoItem, matching: .images)
+    }
+
+    /// One food: bold name (×count), the breakdown beneath in small plain text, then meal and time.
+    private func mealRow(_ m: Meal) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(m.description).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                    if let q = m.qty, q > 1 {
+                        Text("×\(q)").font(.caption.weight(.bold)).foregroundStyle(Color("Tomato"))
+                    }
+                }
+                .multilineTextAlignment(.leading)
+                ForEach(Array((m.items ?? []).enumerated()), id: \.offset) { _, i in
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text([i.name, i.portion].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                            .multilineTextAlignment(.leading)
+                        Spacer(minLength: 4)
+                        if let c = i.calories { Text(c.grouped).monospacedDigit() }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+                Text(([m.meal_type.capitalized, m.t, m.source == "photo" ? "photo" : nil].compactMap { $0 }).joined(separator: " · "))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+            Spacer(minLength: 6)
+            Text(m.calories.grouped).font(.headline).monospacedDigit().foregroundStyle(.primary)
+        }
+        .contentShape(Rectangle())
+    }
+
+    // MARK: Ask about food (answers only; nothing is logged)
+
+    private var askCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Ask about food").font(.headline)
+            HStack(spacing: 8) {
+                TextField("e.g. calories in a boiled egg?", text: $askText)
+                    .focused($focused)
+                    .submitLabel(.search)
+                    .onSubmit(ask)
+                    .padding(.horizontal, 12)
+                    .frame(height: 42)
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(.separator), lineWidth: 1))
+                Button(action: ask) {
+                    Text("Ask").font(.subheadline.weight(.semibold)).frame(width: 56, height: 42)
+                }
+                .buttonStyle(.bordered)
+                .disabled(askText.trimmingCharacters(in: .whitespaces).isEmpty || asking)
+            }
+            if asking { HStack(spacing: 6) { ProgressView(); Text("Thinking…") }.font(.footnote) }
+            if let askAnswer { Text(askAnswer).font(.footnote) }
+            Text("Answers only. Nothing is added to your log.").font(.caption2).foregroundStyle(.tertiary)
+        }
+        .padding(14)
+        .background(card)
+    }
+
+    private func ask() {
+        let q = askText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty, !asking else { return }
+        focused = false
+        asking = true
+        Task {
+            defer { asking = false }
+            do { askAnswer = try await API.ask(q) } catch { askAnswer = error.localizedDescription }
+        }
     }
 
     private func addFood() {
@@ -286,7 +352,12 @@ struct DashboardView: View {
                 }
                 RuleMark(y: .value("Goal", goal)).lineStyle(StrokeStyle(lineWidth: 1.5, dash: [5, 4])).foregroundStyle(.secondary)
             }
-            .chartXAxis { AxisMarks { _ in AxisValueLabel().font(.system(size: 8)) } }
+            // Label every other day so the dates don't run into each other.
+            .chartXAxis {
+                AxisMarks(values: days.enumerated().filter { $0.offset % 2 == 1 }.map { Day.short($0.element) }) { _ in
+                    AxisValueLabel().font(.system(size: 9))
+                }
+            }
             .frame(height: 170)
             .padding()
             .background(card)

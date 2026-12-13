@@ -15,12 +15,44 @@ struct MealEditor: View {
     @State private var feedback = ""
     @State private var fixing = false
     @State private var fixResult: String?
+    @State private var qty = 1
+    @State private var qtyReady = false
 
     private let types = ["breakfast", "lunch", "dinner", "snack", "drink"]
 
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Stepper(value: $qty, in: 1...50) {
+                        Text(qty == 1 ? "Just one" : "\(qty) of these").font(.body.weight(.semibold))
+                    }
+                    .onChange(of: qty) { old, new in
+                        guard qtyReady, old != new else { return }
+                        // Applies straight away; calories scale with the count.
+                        calories = String(Int((Double(calories) ?? Double(meal.calories)) * Double(new) / Double(old)))
+                        Task { await model.run("Updating…") { try await model.act(["action": "set_qty", "id": meal.id, "qty": new]) } }
+                    }
+                    if let items = meal.items, !items.isEmpty {
+                        ForEach(Array(items.enumerated()), id: \.offset) { _, i in
+                            HStack {
+                                Text([i.name, i.portion].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                                Spacer()
+                                if let c = i.calories { Text(c.grouped).monospacedDigit() }
+                            }
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        }
+                    }
+                    if let p = meal.protein_g, let c = meal.carbs_g, let f = meal.fat_g {
+                        Text("Protein \(Int(p))g · Carbs \(Int(c))g · Fat \(Int(f))g").font(.caption).foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("How many, and how it was worked out")
+                } footer: {
+                    if (meal.qty ?? 1) > 1 || qty > 1 { Text("The breakdown is for one.") }
+                }
+
                 Section("Disagree with \(meal.calories.grouped) calories?") {
                     TextField("e.g. the bread was 70 a slice and the 2 sausages 90 each", text: $feedback, axis: .vertical)
                         .lineLimit(2...5)
@@ -79,6 +111,8 @@ struct MealEditor: View {
                 desc = meal.description
                 calories = String(meal.calories)
                 type = meal.meal_type
+                qty = meal.qty ?? 1
+                DispatchQueue.main.async { qtyReady = true }
             }
         }
     }

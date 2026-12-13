@@ -9,7 +9,7 @@ import Foundation
 // MARK: - "Hey Siri, Calorie Buddy" menu
 
 enum BuddyAction: String, AppEnum {
-    case food, weight, fix, photo, summary
+    case food, weight, fix, photo, ask, summary
 
     static var typeDisplayRepresentation: TypeDisplayRepresentation = "Calorie Buddy action"
     static var caseDisplayRepresentations: [BuddyAction: DisplayRepresentation] = [
@@ -17,17 +17,18 @@ enum BuddyAction: String, AppEnum {
         .weight: DisplayRepresentation(title: "Add weight", synonyms: ["weight", "my weight", "new weight", "weigh in"]),
         .fix: DisplayRepresentation(title: "Challenge a meal", synonyms: ["fix", "challenge", "correct", "fix a meal", "that's wrong"]),
         .photo: DisplayRepresentation(title: "Take a photo", synonyms: ["photo", "picture", "camera", "snap"]),
+        .ask: DisplayRepresentation(title: "Ask about food", synonyms: ["ask", "a question", "ask a question", "food question", "how many calories"]),
         .summary: DisplayRepresentation(title: "How am I doing", synonyms: ["how am I doing", "calories left", "summary"]),
     ]
 }
 
 struct CalorieBuddyMenuIntent: AppIntent, ForegroundContinuableIntent {
     static var title: LocalizedStringResource = "Calorie Buddy"
-    static var description = IntentDescription("Asks what you'd like to do: add food, add weight, challenge a meal, take a photo, or hear how you're doing.")
+    static var description = IntentDescription("Asks what you'd like to do: add food, add weight, challenge a meal, take a photo, ask about food, or hear how you're doing.")
     static var openAppWhenRun = false
 
     @Parameter(title: "What to do",
-               requestValueDialog: IntentDialog("What would you like to do? Add food, add weight, challenge a meal, take a photo, or hear how you're doing?"))
+               requestValueDialog: IntentDialog("What would you like to do? Add food, add weight, challenge a meal, take a photo, ask about food, or hear how you're doing?"))
     var action: BuddyAction
 
     @Parameter(title: "Details") var details: String?
@@ -44,6 +45,9 @@ struct CalorieBuddyMenuIntent: AppIntent, ForegroundContinuableIntent {
         case .fix:
             let t = try await $details.requestValue("Which meal is wrong, and what should it be?")
             return await Reply.run { try await API.say("Correction: \(t)") }
+        case .ask:
+            let t = try await $details.requestValue("What's your food question?")
+            return await Reply.run { try await API.ask(t) }
         case .summary:
             return await Reply.run { try await API.say("") }
         case .photo:
@@ -104,6 +108,19 @@ struct TakeMealPhotoIntent: AppIntent {
     func perform() async throws -> some IntentResult {
         UserDefaults.standard.set(true, forKey: "cb_open_camera")
         return .result()
+    }
+}
+
+struct AskAboutFoodIntent: AppIntent {
+    static var title: LocalizedStringResource = "Ask about food"
+    static var description = IntentDescription("Ask a question about a food's calories or nutrition. Nothing is logged.")
+    static var openAppWhenRun = false
+
+    @Parameter(title: "Question", requestValueDialog: IntentDialog("What's your food question?"))
+    var text: String
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        await Reply.run { try await API.ask(text) }
     }
 }
 
@@ -186,6 +203,16 @@ struct CalorieBuddyShortcuts: AppShortcutsProvider {
             ],
             shortTitle: "Challenge a meal",
             systemImageName: "exclamationmark.bubble"
+        )
+        AppShortcut(
+            intent: AskAboutFoodIntent(),
+            phrases: [
+                "Ask \(.applicationName)",
+                "Ask \(.applicationName) about food",
+                "Ask \(.applicationName) a question",
+            ],
+            shortTitle: "Ask about food",
+            systemImageName: "questionmark.bubble"
         )
         AppShortcut(
             intent: HowAmIDoingIntent(),
